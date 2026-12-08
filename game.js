@@ -64,9 +64,19 @@
     // Активный эффект от события: id и остаток времени
     effect: null,
 
+    paused: false,   // пауза по кнопке или при уходе со вкладки
+
     running: false,
     rafId: 0,
     lastTime: 0
+  };
+
+  // Звук: AudioContext создаётся после первого тапа или пробела —
+  // без этого звук не включается в iOS Safari.
+  const sound = {
+    ctx: null,
+    master: null,
+    muted: !CONFIG.sound.enabled
   };
 
   // Физика прыжка считается из высоты и времени в воздухе
@@ -1067,6 +1077,98 @@
     drawFitText(CONTENT.tapHint, x, y + 22, 20, 'bold', F.text, C.deep, w - 12);
   }
 
+  // ---------- Пауза ----------
+
+  // Кнопка паузы видна только в обычном беге. Во время мини-события
+  // её нет: иначе можно было бы остановить таймер ответа.
+  function pauseButtonVisible() {
+    return state.screen === 'run' && !state.paused &&
+      !state.event && !state.eventBanner && !state.eventReady;
+  }
+
+  function pauseButtonRect() {
+    const b = CONFIG.pause.button;
+    return {
+      x: b.x - b.radius,
+      y: b.y - b.radius,
+      w: b.radius * 2,
+      h: b.radius * 2
+    };
+  }
+
+  function pauseResumeRect() {
+    const p = CONFIG.pause.panel;
+    return {
+      x: (W - p.buttonWidth) / 2,
+      y: p.y + p.buttonTop,
+      w: p.buttonWidth,
+      h: p.buttonHeight
+    };
+  }
+
+  function pauseGame() {
+    if (state.screen !== 'run' || state.paused) return;
+    if (state.event || state.eventBanner || state.eventReady) return;
+    state.paused = true;
+    draw();
+  }
+
+  function resumeGame() {
+    if (!state.paused) return;
+    state.paused = false;
+    // Время кадра начинаем заново, чтобы мир не прыгнул вперёд
+    state.lastTime = performance.now();
+    draw();
+  }
+
+  // Кремовая кнопка с двумя тёмно-синими полосками
+  function drawPauseButton() {
+    const b = CONFIG.pause.button;
+
+    ctx.fillStyle = C.cream;
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = C.deep;
+    ctx.fillRect(b.x - 6, b.y - 7, 4, 14);
+    ctx.fillRect(b.x + 2, b.y - 7, 4, 14);
+  }
+
+  // Карточка «Пауза» поверх затемнённой игры
+  function drawPauseOverlay() {
+    const p = CONFIG.pause.panel;
+
+    // Затемняем игру, чтобы карточка читалась
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = C.navy;
+    ctx.fillRect(0, 0, W, H);
+    ctx.globalAlpha = 1;
+
+    // Кремовая карточка
+    ctx.fillStyle = C.cream;
+    roundRect(p.x, p.y, p.w, p.h, p.radius);
+    ctx.fill();
+
+    drawText(CONTENT.pause.title, W / 2, p.y + p.titleTop,
+      p.titleFontSize, 'bold', F.title, C.deep);
+
+    const lines = wrapLines(CONTENT.pause.text, p.textWidth,
+      p.textFontSize, 'normal', F.text);
+    for (let i = 0; i < lines.length; i++) {
+      drawText(lines[i], W / 2, p.y + p.textTop + i * p.textLineHeight,
+        p.textFontSize, 'normal', F.text, C.deep);
+    }
+
+    // Кнопка «Продолжить»
+    const btn = pauseResumeRect();
+    ctx.fillStyle = C.navy;
+    roundRect(btn.x, btn.y, btn.w, btn.h, 14);
+    ctx.fill();
+    drawFitText(CONTENT.pause.button, W / 2, btn.y + btn.h / 2 + 6,
+      p.buttonFontSize, 'bold', F.text, C.cream, btn.w - 24);
+  }
+
   function drawRun() {
     drawBackground();
     drawGround(true);
@@ -1096,6 +1198,8 @@
     drawEventBanner();
     drawReadyHint();
     drawEventPanel();
+    if (pauseButtonVisible()) drawPauseButton();
+    if (state.paused) drawPauseOverlay();
   }
 
   // ---------- Экраны победы и поражения ----------
@@ -1885,6 +1989,9 @@
     } else {
       drawEnd();
     }
+
+    // Кнопка звука поверх меню и бега
+    if (soundButtonVisible()) drawSoundButton();
   }
 
   // ---------- Вспомогательное рисование ----------
@@ -2022,6 +2129,129 @@
     draw();
   }
 
+  // ---------- Звук ----------
+
+  // Создаём AudioContext только по действию игрока (тап или пробел).
+  // Повторный вызов безопасен: он просто возобновляет звук.
+  function createAudio() {
+    if (sound.ctx) {
+      if (sound.ctx.state === 'suspended') sound.ctx.resume();
+      return;
+    }
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+
+    sound.ctx = new AudioCtx();
+    sound.master = sound.ctx.createGain();
+    sound.master.gain.value = sound.muted ? 0 : CONFIG.sound.volume;
+    sound.master.connect(sound.ctx.destination);
+
+    if (sound.ctx.state === 'suspended') sound.ctx.resume();
+  }
+
+  // Короткий сигнал из набора нот в config.js
+  function playSound(name) {
+    if (sound.muted || !sound.ctx) return;
+
+    const signal = CONFIG.sound.signals[name];
+    if (!signal) return;
+
+    const now = sound.ctx.currentTime;
+
+    for (let i = 0; i < signal.length; i++) {
+      const note = signal[i];
+      const start = now + (note.at || 0);
+      const end = start + note.duration;
+
+      const osc = sound.ctx.createOscillator();
+      const gain = sound.ctx.createGain();
+      osc.type = note.wave || 'sine';
+
+      // Частота может плавно уходить от freq к toFreq
+      osc.frequency.setValueAtTime(note.freq, start);
+      if (note.toFreq) {
+        osc.frequency.exponentialRampToValueAtTime(note.toFreq, end);
+      }
+
+      // Мягкое начало и затухание, чтобы не было щелчков
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(note.volume, start + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, end);
+
+      osc.connect(gain);
+      gain.connect(sound.master);
+      osc.start(start);
+      osc.stop(end + 0.02);
+    }
+  }
+
+  // Кнопка звука есть в меню и во время бега
+  function soundButtonVisible() {
+    return state.screen === 'menu' || state.screen === 'run';
+  }
+
+  function soundButtonRect() {
+    const b = CONFIG.sound.button;
+    return {
+      x: b.x - b.radius,
+      y: b.y - b.radius,
+      w: b.radius * 2,
+      h: b.radius * 2
+    };
+  }
+
+  function toggleSound() {
+    sound.muted = !sound.muted;
+    if (!sound.muted) createAudio();
+    if (sound.master) {
+      sound.master.gain.value = sound.muted ? 0 : CONFIG.sound.volume;
+    }
+  }
+
+  // Плоская иконка динамика: кремовый круг и тёмно-синий значок
+  function drawSoundButton() {
+    const b = CONFIG.sound.button;
+    const r = b.radius;
+
+    ctx.fillStyle = C.cream;
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Корпус динамика
+    ctx.fillStyle = C.deep;
+    ctx.fillRect(b.x - r * 0.5, b.y - r * 0.2, r * 0.34, r * 0.4);
+    ctx.beginPath();
+    ctx.moveTo(b.x - r * 0.2, b.y - r * 0.4);
+    ctx.lineTo(b.x + r * 0.2, b.y - r * 0.66);
+    ctx.lineTo(b.x + r * 0.2, b.y + r * 0.66);
+    ctx.lineTo(b.x - r * 0.2, b.y + r * 0.4);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = C.deep;
+    ctx.lineCap = 'round';
+
+    if (sound.muted) {
+      // Перечёркнутый динамик: звук выключен
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(b.x - r * 0.6, b.y + r * 0.6);
+      ctx.lineTo(b.x + r * 0.6, b.y - r * 0.6);
+      ctx.stroke();
+    } else {
+      // Две дуги справа: звук включён
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(b.x + r * 0.16, b.y, r * 0.32, -Math.PI / 3, Math.PI / 3);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(b.x + r * 0.16, b.y, r * 0.62, -Math.PI / 3, Math.PI / 3);
+      ctx.stroke();
+    }
+  }
+
   // ---------- Ввод ----------
 
   function isInside(r, x, y) {
@@ -2029,8 +2259,30 @@
   }
 
   function handleTap(x, y) {
-    // Во время бега тап — прыжок, но во время события он только выбирает ответ
+    // Первый тап включает звук (требование iOS Safari)
+    createAudio();
+
+    // Кнопка звука в углу: она важнее любых других действий на экране
+    if (soundButtonVisible() && isInside(soundButtonRect(), x, y)) {
+      toggleSound();
+      draw();
+      return;
+    }
+
+    // Во время бега тап — прыжок, но кнопки и события важнее
     if (state.screen === 'run') {
+      // Пока открыт экран паузы, работает только кнопка «Продолжить»
+      if (state.paused) {
+        if (isInside(pauseResumeRect(), x, y)) resumeGame();
+        return;
+      }
+
+      // Кнопка паузы в правом верхнем углу
+      if (pauseButtonVisible() && isInside(pauseButtonRect(), x, y)) {
+        pauseGame();
+        return;
+      }
+
       if (state.event) {
         chooseEventByTap(x, y);
         return;
@@ -2070,10 +2322,11 @@
   }
 
   function jump() {
-    if (state.screen !== 'run' || !state.onGround) return;
+    if (state.screen !== 'run' || state.paused || !state.onGround) return;
     state.jumpVY = JUMP_VELOCITY;
     state.onGround = false;
     state.jumped = true;
+    playSound('jump');
   }
 
   // ---------- Логика мини-событий ----------
@@ -2100,6 +2353,8 @@
       options: item.options,
       timer: CONFIG.events.timer
     };
+
+    playSound('event');
   }
 
   // Выбор ответа: +2 в категорию, эффект на 8 с и плашка с его описанием
@@ -2128,6 +2383,8 @@
 
     state.eventsDone[ev.index] = true;
     state.event = null;
+
+    playSound('choice');
   }
 
   // Пауза на чтение: мир стоит, тикают только плашка и надпись «Приготовьтесь»
@@ -2170,6 +2427,7 @@
   function startLevel(level, carry) {
     state.level = level;
     state.screen = 'run';
+    state.paused = false;
     state.phase = 0;
     state.time = 0;
     state.worldX = 0;
@@ -2284,11 +2542,16 @@
   // Пробел: старт, прыжок, перезапуск
   window.addEventListener('keydown', function (e) {
     if (e.code !== 'Space' && e.key !== ' ') return;
+    createAudio();
 
     if (state.screen === 'run') {
       e.preventDefault();
-      // Во время события пробел не прыгает
-      if (!state.event && !state.eventBanner && !state.eventReady) jump();
+      // На паузе пробел продолжает игру, а не прыгает
+      if (state.paused) {
+        resumeGame();
+      } else if (!state.event && !state.eventBanner && !state.eventReady) {
+        jump();
+      }
     } else if (state.screen === 'menu') {
       e.preventDefault();
       startLevel(1, null);
@@ -2406,7 +2669,7 @@
         dead: false
       });
 
-      // Обычный зазор: скорость × 0,9 с плюс случайная добавка.
+      // Обычный зазор: скорость × minGapTime плюс случайная добавка.
       // Считаем его от обычной скорости, без учёта «Рывка».
       const p = Math.min(state.nextObstacleX / levelCfg().distance, 1);
       const baseSpeed = speedAtProgress(p);
@@ -2414,7 +2677,7 @@
         randomBetween(CONFIG.obstacles.extraGapMin, CONFIG.obstacles.extraGapMax);
 
       // «Рывок»: препятствий в 1,2 раза больше. Но зазор не может быть
-      // меньше скорость × 0,9 с уже с учётом ускорения, иначе ряд
+      // меньше скорость × minGapTime уже с учётом ускорения, иначе ряд
       // препятствий станет непроходимым.
       let gap = normalGap;
       if (isDashActive()) {
@@ -2632,6 +2895,7 @@
         y: CONFIG.layout.groundY - state.jumpY - CONFIG.bonuses.popup.heroOffsetY,
         life: CONFIG.bonuses.popup.duration
       });
+      playSound('life');
       return;
     }
 
@@ -2650,6 +2914,8 @@
       y: CONFIG.layout.groundY - state.jumpY - CONFIG.bonuses.popup.heroOffsetY,
       life: CONFIG.bonuses.popup.duration
     });
+
+    playSound('bonus');
   }
 
   function updateBonusPopups(dt) {
@@ -2670,6 +2936,7 @@
     // Щит гасит одно столкновение и исчезает
     if (state.effect && state.effect.id === 'shield') {
       state.effect = null;
+      playSound('shield');
       return;
     }
 
@@ -2677,6 +2944,9 @@
     state.invuln = CONFIG.lives.invulnerableTime;
     if (state.lives <= 0) {
       state.screen = 'lose';
+      playSound('lose');
+    } else {
+      playSound('hit');
     }
   }
 
@@ -2793,6 +3063,7 @@
         state.prediction = pickPrediction();
         state.screen = 'win2';
       }
+      playSound('win');
     }
   }
 
@@ -2802,6 +3073,8 @@
       state.cloudOffset += motion.menuCloudSpeed * dt;
       state.cityOffset += motion.menuCitySpeed * dt;
     } else if (state.screen === 'run') {
+      // На паузе мир и все таймеры стоят
+      if (state.paused) return;
       updateRun(dt);
     } else {
       // На экранах финала и поражения двигаются только облака
@@ -2831,9 +3104,14 @@
     cancelAnimationFrame(state.rafId);
   }
 
-  // Пауза, когда вкладка скрыта
+  // Пауза, когда вкладка скрыта. Если игрок ушёл во время бега,
+  // при возврате он увидит экран паузы, а не потеряет жизни.
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) {
+      if (state.screen === 'run' && !state.event &&
+          !state.eventBanner && !state.eventReady) {
+        state.paused = true;
+      }
       stopLoop();
     } else {
       startLoop();
