@@ -58,11 +58,11 @@ const CONFIG = {
     finalCourage: { bg: 'sky', floor: 'city' }                // смелость: голубой
   },
 
-  // Шрифты. Файлы woff2 добавим позже, сейчас системные.
-  // После добавления шрифтов достаточно поменять эти две строки.
+  // Шрифты. Файлы woff2 лежат в папке fonts/, подключаются в style.css.
+  // Порядок: сначала свой шрифт, потом запасной системный.
   fonts: {
-    title: 'Georgia, "Times New Roman", serif',              // заголовки
-    text: 'system-ui, -apple-system, "Segoe UI", Arial, sans-serif' // текст
+    title: '"PT Serif", Georgia, "Times New Roman", serif',              // заголовки
+    text: '"Manrope", system-ui, -apple-system, "Segoe UI", Arial, sans-serif' // текст
   },
 
   // Звук: Web Audio API, без аудиофайлов.

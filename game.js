@@ -3249,8 +3249,29 @@
   // ===== конец TEMP =====
 
   // TEMP: применяем экран из ссылки до первой отрисовки
-  applyDebugScreen();
+  // (вызывается внутри startGame ниже)
 
-  resize();
-  startLoop();
+  // Ждём загрузки шрифтов, чтобы первые кадры не рисовались
+  // системным шрифтом. Страховка — не ждать дольше 2 секунд.
+  let started = false;
+  function startGame() {
+    if (started) return;
+    started = true;
+    applyDebugScreen();
+    resize();
+    startLoop();
+  }
+
+  if (document.fonts && document.fonts.load) {
+    // Текст с кириллицей и латиницей, чтобы загрузились оба файла
+    Promise.all([
+      document.fonts.load('700 16px "PT Serif"', 'Забег Excel'),
+      document.fonts.load('400 16px "Manrope"', 'Забег Excel'),
+      document.fonts.load('700 16px "Manrope"', 'Забег Excel')
+    ]).then(startGame).catch(startGame);
+    setTimeout(startGame, 2000);
+  } else {
+    // Очень старый браузер без Font Loading API — запускаем сразу
+    startGame();
+  }
 })();
