@@ -76,7 +76,8 @@
   const sound = {
     ctx: null,
     master: null,
-    muted: !CONFIG.sound.enabled
+    muted: !CONFIG.sound.enabled,
+    audioTag: null   // запасной беззвучный <audio> для старых iPhone
   };
 
   // Физика прыжка считается из высоты и времени в воздухе
@@ -2131,28 +2132,82 @@
 
   // ---------- Звук ----------
 
+  // На iPhone звук из браузера сначала идёт в «тихий» канал, который
+  // выключается переключателем «Без звука» на боковой кнопке телефона.
+  // Тип "playback" переводит игру в канал музыки: звук слышно всегда.
+  function setupAudioSession() {
+    try {
+      if (navigator.audioSession) navigator.audioSession.type = 'playback';
+    } catch (e) {
+      // Старый iOS: такой настройки нет, сработает запасной способ ниже
+    }
+  }
+
+  // Очень короткая тишина в файле. В проекте аудиофайлов нет —
+  // это данные прямо в коде, они ничего не весят.
+  const SILENT_WAV = 'data:audio/wav;base64,UklGRrQBAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YZABAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA';
+
+  // Запасной способ для iOS 15–16 и для игры внутри iframe:
+  // беззвучный <audio> в цикле переводит страницу в канал музыки,
+  // и звук Web Audio тоже становится слышно.
+  function unlockWithAudioTag() {
+    if (!sound.audioTag) {
+      const tag = document.createElement('audio');
+      tag.src = SILENT_WAV;
+      tag.loop = true;
+      tag.setAttribute('playsinline', '');
+      sound.audioTag = tag;
+    }
+
+    // Включать звук можно только из обработчика тапа — так требует Safari.
+    // Если телефон «усыпил» элемент (после звонка и т. п.), включаем снова.
+    if (sound.audioTag.paused) {
+      const promise = sound.audioTag.play();
+      if (promise && promise.catch) promise.catch(function () {});
+    }
+  }
+
   // Создаём AudioContext только по действию игрока (тап или пробел).
   // Повторный вызов безопасен: он просто возобновляет звук.
   function createAudio() {
-    if (sound.ctx) {
-      if (sound.ctx.state === 'suspended') sound.ctx.resume();
-      return;
+    // 1. Разрешаем звук на iPhone, в том числе при включённом «Без звука»
+    setupAudioSession();
+    unlockWithAudioTag();
+
+    // 2. Создаём AudioContext
+    if (!sound.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+
+      sound.ctx = new AudioCtx();
+      sound.master = sound.ctx.createGain();
+      sound.master.gain.value = sound.muted ? 0 : CONFIG.sound.volume;
+      sound.master.connect(sound.ctx.destination);
     }
 
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
+    // 3. Будим звук. Пока контекст «спит», на iPhone он молчит,
+    // а проигрывание пустого буфера прямо в обработчике тапа
+    // надёжно разблокирует его в Safari.
+    if (sound.ctx.state !== 'running') {
+      sound.ctx.resume();
+      playSilence();
+    }
+  }
 
-    sound.ctx = new AudioCtx();
-    sound.master = sound.ctx.createGain();
-    sound.master.gain.value = sound.muted ? 0 : CONFIG.sound.volume;
-    sound.master.connect(sound.ctx.destination);
-
-    if (sound.ctx.state === 'suspended') sound.ctx.resume();
+  // Пустой буфер: разблокирует звук в мобильном Safari
+  function playSilence() {
+    if (!sound.ctx) return;
+    const src = sound.ctx.createBufferSource();
+    src.buffer = sound.ctx.createBuffer(1, 1, sound.ctx.sampleRate);
+    src.connect(sound.ctx.destination);
+    src.start(0);
   }
 
   // Короткий сигнал из набора нот в config.js
   function playSound(name) {
-    if (sound.muted || !sound.ctx) return;
+    // Пока звук не разблокирован, молчим: иначе ноты «копятся»
+    // и потом звучат все разом.
+    if (sound.muted || !sound.ctx || sound.ctx.state !== 'running') return;
 
     const signal = CONFIG.sound.signals[name];
     if (!signal) return;
@@ -3114,6 +3169,8 @@
       }
       stopLoop();
     } else {
+      // После сворачивания iPhone «усыпляет» звук — будим его обратно
+      if (sound.ctx && sound.ctx.state === 'suspended') sound.ctx.resume();
       startLoop();
     }
   });
