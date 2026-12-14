@@ -190,7 +190,7 @@ const CONFIG = {
 
       textTop: 288,         // верх области текста
       textMaxHeight: 190,   // максимальная высота области текста
-      textWidth: 288,       // ширина колонки текста
+      textWidth: 304,       // ширина колонки текста
       textFontSize: 16,
       textLineHeight: 24,
       minFontScale: 0.7,    // шрифт не уменьшается сильнее 70% от заданного

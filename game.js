@@ -1228,9 +1228,11 @@
     if (state.screen === 'transition') return CONTENT.screens.transition;
     if (state.screen === 'final') {
       const final = CONTENT.screens.final;
+      const prediction = final.predictions[state.prediction];
       return {
         title: final.title,
-        text: final.predictions[state.prediction] || '',
+        text: prediction ? prediction.text : '',
+        links: prediction ? prediction.links : [],
         button: final.button
       };
     }
@@ -1953,17 +1955,8 @@
     );
 
     // Текст начинается от верха области и вписывается в её высоту.
-    const block = fitTextBlock(
-      screen.text, e.textWidth, e.textFontSize, e.textLineHeight,
-      'normal', F.text, e.textMaxHeight, e.minFontScale
-    );
-    const firstY = e.textTop + block.size; // базовая линия первой строки
-    for (let i = 0; i < block.lines.length; i++) {
-      drawText(
-        block.lines[i], W / 2, firstY + i * block.lineHeight,
-        block.size, 'normal', F.text, C.deep
-      );
-    }
+    // Фразы из links рисуются кремовым и работают как ссылки.
+    drawEndTextBlock(screen.text, screen.links || []);
 
     const btn = endButtonRect();
     ctx.fillStyle = C.navy;
@@ -2079,22 +2072,214 @@
     return result;
   }
 
-  // Вписывает текст в область: переносит по словам и, если строки
-  // не помещаются по высоте, уменьшает шрифт. Ниже minScale от
-  // заданного размера шрифт не уменьшается.
-  function fitTextBlock(text, maxWidth, size, lineHeight, weight, font, maxHeight, minScale) {
+  // ---------- Текст финала со ссылками ----------
+
+  // Области ссылок на финальном экране. Заполняются при отрисовке,
+  // по ним обрабатывается тап.
+  let finalLinkBoxes = [];
+
+  // Раскладывает текст на строки и, если нужно, уменьшает шрифт.
+  // Возвращает размер шрифта, строки и пометки ссылок на словах.
+  function layoutEndText(text, links, maxWidth, size, lineHeight, maxHeight, minScale) {
     const minSize = Math.max(1, Math.ceil(size * minScale));
     let s = size;
-    let lh = lineHeight;
-    let lines = wrapLines(text, maxWidth, s, weight, font);
 
-    while (s > minSize && lines.length * lh > maxHeight) {
+    while (true) {
+      const lh = Math.max(1, Math.round(lineHeight * s / size));
+      const result = layoutEndTextAtSize(text, links, maxWidth, s, lh);
+      result.size = s;
+      result.lineHeight = lh;
+      if (result.height <= maxHeight || s <= minSize) return result;
       s -= 1;
-      lh = Math.max(1, Math.round(lineHeight * s / size));
-      lines = wrapLines(text, maxWidth, s, weight, font);
+    }
+  }
+
+  // Строки текста при заданном размере шрифта.
+  // Каждое слово помнит номер ссылки (link), к которой относится.
+  function layoutEndTextAtSize(text, links, maxWidth, size, lineHeight) {
+    const normalFont = 'normal ' + size + 'px ' + F.text;
+    const boldFont = 'bold ' + size + 'px ' + F.text;
+    ctx.font = normalFont;
+    const spaceWidth = ctx.measureText(' ').width;
+    const paragraphGap = Math.round(size * 0.6);
+    const paragraphs = text.split(/\n+/);
+    const lines = [];
+    let offset = 0; // верх строки от начала области текста
+
+    for (let p = 0; p < paragraphs.length; p++) {
+      const source = paragraphs[p];
+      if (!source) continue;
+
+      // Отмечаем символы, которые входят в ссылки из content.js
+      const linkAt = [];
+      for (let i = 0; i < source.length; i++) linkAt.push(-1);
+      for (let i = 0; i < links.length; i++) {
+        const pos = source.indexOf(links[i].phrase);
+        if (pos < 0) continue;
+        for (let j = pos; j < pos + links[i].phrase.length; j++) {
+          linkAt[j] = i;
+        }
+      }
+
+      // Разбиваем абзац на слова и раскладываем по строкам.
+      // Делим только по обычному пробелу: неразрывный пробел остаётся в слове.
+      let line = { items: [], width: 0, top: offset };
+      const wordRe = /[^ ]+/g;
+      let match;
+      while ((match = wordRe.exec(source)) !== null) {
+        let word = match[0];
+        const link = linkAt[match.index];
+
+        // Запятые и другие знаки после ссылки в саму ссылку не включаем
+        let tail = '';
+        if (link >= 0) {
+          const punctuation = word.match(/[.,!?;:…»”’)\]]+$/);
+          if (punctuation) {
+            tail = punctuation[0];
+            word = word.slice(0, -tail.length);
+          }
+        }
+
+        // Основное слово: ссылки жирным, остальной текст обычным
+        ctx.font = link >= 0 ? boldFont : normalFont;
+        const wordWidth = ctx.measureText(word).width;
+
+        // Знак препинания меряем обычным шрифтом
+        ctx.font = normalFont;
+        const tailWidth = tail ? ctx.measureText(tail).width : 0;
+
+        if (line.items.length && line.width + spaceWidth + wordWidth + tailWidth > maxWidth) {
+          lines.push(line);
+          offset += lineHeight;
+          line = { items: [], width: 0, top: offset };
+        }
+        const x = line.items.length ? line.width + spaceWidth : 0;
+        line.items.push({
+          text: word,
+          x: x,
+          width: wordWidth,
+          link: link
+        });
+        line.width = x + wordWidth;
+
+        // Знак препинания идёт сразу за словом, без пробела
+        if (tail) {
+          line.items.push({
+            text: tail,
+            x: line.width,
+            width: tailWidth,
+            link: -1
+          });
+          line.width += tailWidth;
+        }
+      }
+      if (line.items.length) {
+        lines.push(line);
+        offset += lineHeight;
+      }
+
+      // Небольшой отступ между абзацами
+      if (p < paragraphs.length - 1) offset += paragraphGap;
     }
 
-    return { size: s, lineHeight: lh, lines: lines, height: lines.length * lh };
+    const last = lines[lines.length - 1];
+    return {
+      lines: lines,
+      height: last ? last.top + lineHeight : 0
+    };
+  }
+
+  // Цвет ссылок: на голубом фоне — кремовый, на песочном — жёлтый.
+  function finalLinkColor() {
+    const scene = CONFIG.scenes[endSceneName()];
+    const bg = scene ? scene.bg : '';
+    const onBeige = bg === 'level2Sky' || bg === 'beige' || bg === 'pageBg';
+    return onBeige ? C.accent : C.cream;
+  }
+
+  // Рисует текст финала: обычные слова тёмные, ссылки — цветные и жирные.
+  // Запоминает области ссылок для тапа.
+  function drawEndTextBlock(text, links) {
+    const e = CONFIG.layout.end;
+    const block = layoutEndText(
+      text, links, e.textWidth, e.textFontSize, e.textLineHeight,
+      e.textMaxHeight, e.minFontScale
+    );
+    finalLinkBoxes = [];
+    const linkColor = finalLinkColor();
+
+    const firstY = e.textTop + block.size;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+
+    for (let i = 0; i < block.lines.length; i++) {
+      const line = block.lines[i];
+      const startX = (W - line.width) / 2;
+      const y = firstY + line.top;
+      let segment = null; // подряд идущие слова одной ссылки
+
+      for (let j = 0; j < line.items.length; j++) {
+        const item = line.items[j];
+
+        // Ссылки жирные и цветные, обычный текст — глубокий синий
+        ctx.font = (item.link >= 0 ? 'bold' : 'normal') + ' ' + block.size + 'px ' + F.text;
+        ctx.fillStyle = item.link >= 0 ? linkColor : C.deep;
+        ctx.fillText(item.text, startX + item.x, y);
+
+        if (item.link >= 0) {
+          if (!segment || segment.link !== item.link) {
+            if (segment) addLinkBox(segment, startX, y, block, links);
+            segment = { link: item.link, x1: item.x, x2: item.x + item.width };
+          } else {
+            segment.x2 = item.x + item.width;
+          }
+        } else if (segment) {
+          addLinkBox(segment, startX, y, block, links);
+          segment = null;
+        }
+      }
+
+      if (segment) addLinkBox(segment, startX, y, block, links);
+    }
+  }
+
+  // Запоминает область ссылки для тапа.
+  // Слева небольшой запас, справа — ровно до конца слова,
+  // чтобы запятая после ссылки не считалась её частью.
+  function addLinkBox(segment, startX, y, block, links) {
+    const x1 = startX + segment.x1;
+    const x2 = startX + segment.x2;
+
+    finalLinkBoxes.push({
+      x: x1 - 4,
+      y: y - block.size + 2,
+      w: x2 - x1 + 4,
+      h: block.lineHeight,
+      url: links[segment.link].url
+    });
+  }
+
+  // Касание ссылки на финале
+  function openFinalLink(x, y) {
+    for (let i = 0; i < finalLinkBoxes.length; i++) {
+      if (isInside(finalLinkBoxes[i], x, y)) {
+        openArticle(finalLinkBoxes[i].url);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Открывает статью в новой вкладке. Если новая вкладка
+  // заблокирована, открываем в текущей.
+  function openArticle(url) {
+    const win = window.open(url, '_blank');
+    if (win) {
+      // Открытая страница не должна получать доступ к игре
+      win.opener = null;
+    } else {
+      window.location.href = url;
+    }
   }
 
   // Перенос длинного текста по словам. Возвращает число строк.
@@ -2323,6 +2508,9 @@
       draw();
       return;
     }
+
+    // Финал: тап по жёлтой ссылке открывает статью
+    if (state.screen === 'final' && openFinalLink(x, y)) return;
 
     // Во время бега тап — прыжок, но кнопки и события важнее
     if (state.screen === 'run') {
