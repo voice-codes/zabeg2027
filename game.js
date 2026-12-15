@@ -1955,7 +1955,7 @@
     );
 
     // Текст начинается от верха области и вписывается в её высоту.
-    // Фразы из links рисуются кремовым и работают как ссылки.
+    // Фразы из links рисуются цветом ссылок и работают как ссылки.
     drawEndTextBlock(screen.text, screen.links || []);
 
     const btn = endButtonRect();
@@ -2189,12 +2189,9 @@
     };
   }
 
-  // Цвет ссылок: на голубом фоне — кремовый, на песочном — жёлтый.
+  // Цвет ссылок на экранах финала: ярко-белый.
   function finalLinkColor() {
-    const scene = CONFIG.scenes[endSceneName()];
-    const bg = scene ? scene.bg : '';
-    const onBeige = bg === 'level2Sky' || bg === 'beige' || bg === 'pageBg';
-    return onBeige ? C.accent : C.cream;
+    return C.white;
   }
 
   // Рисует текст финала: обычные слова тёмные, ссылки — цветные и жирные.
